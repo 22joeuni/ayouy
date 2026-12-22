@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#05020a">
+<title>love you endlessly</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#05020a;overflow:hidden;}
+  body{position:fixed;inset:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent;}
+  #c{display:block;width:100%;height:100%;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+(function () {
+
+/* ---------------------------------------------------------------- config */
+var LOOP = 25.0;              // seconds, one full cycle
+var T_DUST = 0.25;            // embers appear
+var T_STEM = 0.75;            // stems start growing
+var T_ROSE = [1.20, 2.60, 4.00];   // rose assembly start times
+var T_BUD = 4.6;
+var T_BLOOM = 8.6;            // everything is open
+var T_FW = 9.6;              // first rocket
+var T_TEXT = 15.20;           // words start arriving
+var T_FADE = 22.0;            // begin fading to black
+var T_END = 24.6;
+
+var RAMP = " .:-=+*#%@";      // ascii density ramp
+var FONT_GLYPH = "monospace";
+
+/* ---------------------------------------------------------------- helpers */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    var t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function smooth(a, b, t) { var x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
+function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+function easeInOut(t) { return t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+function bez(p0, p1, p2, p3, t) {
+  var mt = 1 - t, a = mt * mt * mt, b = 3 * mt * mt * t, c = 3 * mt * t * t, d = t * t * t;
+  return [a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
+          a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]];
+}
+
+/* ---------------------------------------------------------------- canvas */
+var cv = document.getElementById("c");
+var ctx = cv.getContext("2d", { alpha: false });
+var hint = document.getElementById("hint");
+var field, fctx, fimg;
+var W = 0, H = 0, DPR = 1, u = 0, cols = 0, rows = 0, cell = 0, fontPx = 0;
+var bs = 0, bcx = 0, bcy = 0;
+
+/* scene containers, rebuilt on resize */
+var roses = [], stems = [], leaves = [], fibers = [], dust = [], baby = [], bursts = [], rockets = [];
+
+/* text layout */
+var t1 = "love you endlessly", t2 = "ayouy";
+var textA = null, textB = null, heart = null;
+
+/* ---------------------------------------------------------------- palettes */
+var ROSE_HUE = [
+  { core: [22, 2, 12], deep: [96, 14, 48], mid: [206, 44, 108], light: [255, 130, 178], rim: [255, 214, 232], glow: [255, 84, 150] },
+  { core: [18, 2, 16], deep: [78, 10, 56], mid: [186, 34, 130], light: [255, 118, 200], rim: [255, 200, 236], glow: [255, 70, 180] },
+  { core: [24, 4, 10], deep: [110, 26, 40], mid: [222, 78, 92], light: [255, 160, 150], rim: [255, 222, 206], glow: [255, 120, 110] }
+];
+var LEAF = { core: [4, 14, 10], deep: [18, 52, 40], mid: [74, 140, 104], light: [150, 220, 170], rim: [196, 246, 204], glow: [110, 210, 140] };
+var FIBER_COLS = [[236, 248, 214], [255, 236, 200], [255, 208, 190], [255, 186, 214]];
+var FW_COLS = [
+  [255, 210, 130], [255, 150, 190], [255, 248, 232],
+  [255, 178, 110], [255, 236, 200], [255, 96, 128]
+];
+
+function rgba(c, a) { return "rgba(" + (c[0] | 0) + "," + (c[1] | 0) + "," + (c[2] | 0) + "," + (a === undefined ? 1 : a) + ")"; }
+function mixc(a, b, t) { return [lerp(a[0], b[0], t) | 0, lerp(a[1], b[1], t) | 0, lerp(a[2], b[2], t) | 0]; }
+
+/* ---------------------------------------------------------------- layout */
+function layout() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.max(240, window.innerWidth);
+  H = Math.max(320, window.innerHeight);
+  cv.width = Math.round(W * DPR);
+  cv.height = Math.round(H * DPR);
+  cv.style.width = W + "px";
+  cv.style.height = H + "px";
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  u = Math.min(W, H);
+  bs = Math.min(W * 0.74, H * (W < H ? 0.60 : 0.70));   // bouquet box
+  bcx = W * 0.5;
+  bcy = H * (W < H ? 0.600 : 0.700);
+  rootY = H * 0.985;
+
+  cols = Math.round(clamp(u / 4.0, 56, 200));
+  cell = W / cols;
+  rows = Math.ceil(H / cell);
+  fontPx = cell * 1.55;
+
+  field = document.createElement("canvas");
+  field.width = cols; field.height = rows;
+  fctx = field.getContext("2d", { alpha: false });
+  fimg = fctx.createImageData(cols, rows);
+
+  buildScene();
+  buildText();
+}
+
+/* ---------------------------------------------------------------- petals */
+function makePetal(rng, ring, i, n, spec, startT, idx) {
+  var a = (i / n) * Math.PI * 2 + ring * 0.92 + rng() * 0.16;
+  var rad = [0.66, 0.395, 0.255, 0.115][ring];
+  var len = [0.62, 0.54, 0.42, 0.30][ring] * (0.94 + rng() * 0.12);
+  var wid = [0.34, 0.265, 0.215, 0.165][ring] * (0.94 + rng() * 0.12);
+  var ox = Math.cos(a) * rad * spec.r, oy = Math.sin(a) * rad * spec.r;
+  var dirA = rng() * Math.PI * 2;
+  var dist = bs * spec.r * (1.30 + rng() * 0.75);
+  var sx = spec.x + ox + Math.cos(dirA) * dist;
+  var sy = spec.y + oy + Math.sin(dirA) * dist * 0.75 - bs * 0.14;
+  var cxp = spec.x + ox + Math.cos(dirA + 1.1) * dist * 0.60;
+  var cyp = spec.y + oy + Math.sin(dirA + 1.1) * dist * 0.35 - bs * 0.16;
+  return {
+    ring: ring,
+    home: [spec.x + ox, spec.y + oy],
+    rot: a + Math.PI / 2,
+    len: len * spec.r, wid: wid * spec.r,
+    bend: (rng() - 0.5) * 0.62,
+    start: [sx, sy],
+    ctrl: [cxp, cyp],
+    srot: a + Math.PI / 2 + (rng() - 0.5) * 3.0,
+    sscale: 0.24 + rng() * 0.16,
+    t0: startT + idx * (0.060 + rng() * 0.035),
+    dur: 0.95 + rng() * 0.55,
+    tw: rng() * 6.283,
+    lit: 0.7 + rng() * 0.5
+  };
+}
+
+var rootY = 0;
+
+function buildSpiral(spec, rng) {
+  var R = spec.r, N = 300, turns = spec.turns * Math.PI;
+  var pts = [], ph = rng() * 6.283, w0 = R * 0.135;
+  for (var i = 0; i <= N; i++) {
+    var q = i / N;
+    var th = ph + q * turns;
+    var rr = R * (0.085 + 0.915 * q) * (1 + 0.045 * Math.sin(3.3 * th + 1.1));
+    var x = Math.cos(th) * rr, y = Math.sin(th) * rr;
+    var th2 = th + 0.02;
+    var rr2 = R * (0.085 + 0.915 * (q + 0.004)) * (1 + 0.045 * Math.sin(3.3 * th2 + 1.1));
+    var tx = Math.cos(th2) * rr2 - x, ty = Math.sin(th2) * rr2 - y;
+    var tl = Math.hypot(tx, ty) || 1;
+    pts.push({
+      x: x, y: y,
+      nx: -ty / tl, ny: tx / tl,
+      w: w0 * (0.55 + 0.75 * (1 - q)) * (1 + 0.22 * Math.sin(2.4 * th + 0.7))
+    });
+  }
+  return pts;
+}
+
+function buildScene() {
+  var rng = mulberry32(20260214);
+  roses = []; stems = []; leaves = []; fibers = []; dust = []; baby = []; bursts = []; rockets = [];
+
+  var specs = [
+    { x: bcx, y: bcy - bs * 0.085, r: bs * 0.340, hue: 0, t: T_ROSE[0], rings: 1, td: T_ROSE[0] + 1.9, turns: 4.9 },
+    { x: bcx - bs * 0.290, y: bcy + bs * 0.175, r: bs * 0.170, hue: 1, t: T_ROSE[1], rings: 1, td: T_ROSE[1] + 1.5, turns: 3.9 },
+    { x: bcx + bs * 0.280, y: bcy + bs * 0.140, r: bs * 0.180, hue: 2, t: T_ROSE[2], rings: 1, td: T_ROSE[2] + 1.5, turns: 3.9 }
+  ];
+  specs.forEach(function (spec) {
+    var list = [];
+    var counts = [7, 8, 6, 4];
+    var idx = 0;
+    for (var ring = 0; ring < spec.rings; ring++) {
+      for (var i = 0; i < counts[ring]; i++) {
+        list.push(makePetal(rng, ring, i, counts[ring], spec, spec.t, idx));
+        idx++;
+      }
+    }
+    roses.push({ spec: spec, petals: list, hue: ROSE_HUE[spec.hue], t: spec.t,
+                 spin: rng() * 6.283, sway: 0.6 + rng() * 0.5,
+                 spiral: buildSpiral(spec, rng) });
+  });
+
+  /* stems from the bottom edge */
+  var root = [bcx + bs * 0.01, rootY];
+  specs.forEach(function (spec, i) {
+    var top = [spec.x + (i - 1) * bs * 0.02, spec.y + spec.r * 0.50];
+    stems.push({
+      a: root,
+      b: [bcx + (i - 1) * bs * 0.10, lerp(root[1], top[1], 0.45)],
+      c: [lerp(root[0], top[0], 0.60) + (i - 1) * bs * 0.06, lerp(root[1], top[1], 0.62)],
+      d: top, w: bs * (i === 0 ? 0.011 : 0.008), t: T_STEM + i * 0.20
+    });
+  });
+  for (var s = 0; s < 3; s++) {
+    var st = stems[s];
+    for (var l = 0; l < 2; l++) {
+      var tt = 0.48 + l * 0.20 + rng() * 0.05;
+      var p = bez(st.a, st.b, st.c, st.d, tt);
+      var side = (l % 2 ? 1 : -1);
+      leaves.push({
+        at: p, ang: (side > 0 ? -0.5 : Math.PI + 0.5) + (rng() - 0.5) * 0.55,
+        len: bs * (0.16 + rng() * 0.07), wid: bs * (0.050 + rng() * 0.018),
+        t: st.t + 0.40 + l * 0.22 + rng() * 0.1, side: side
+      });
+    }
+  }
+
+  var targets = [];
+  roses.forEach(function (r) { targets.push([r.spec.x, r.spec.y]); });
+  for (var k = 0; k < 26; k++) {
+    var tg = targets[k % targets.length];
+    var spread = (rng() - 0.5) * bs * 0.62;
+    fibers.push({
+      a: [root[0] + (rng() - 0.5) * bs * 0.05, root[1] - rng() * bs * 0.02],
+      d: [tg[0] + spread, tg[1] + (rng() - 0.5) * bs * 0.36],
+      c1: [root[0] + (rng() - 0.5) * bs * 0.55, lerp(root[1], tg[1], 0.42)],
+      c2: [tg[0] + spread * 0.65, lerp(root[1], tg[1], 0.78)],
+      col: FIBER_COLS[k % FIBER_COLS.length],
+      t: T_STEM - 0.15 + rng() * 1.1,
+      sp: 0.5 + rng() * 0.55,
+      ph: rng() * 6.283,
+      w: 0.6 + rng() * 0.8
+    });
+  }
+
+  for (var b = 0; b < 30; b++) {
+    var ang = rng() * Math.PI * 2, rad = bs * (0.32 + rng() * 0.18);
+    baby.push({
+      x: bcx + Math.cos(ang) * rad * 1.12,
+      y: bcy + Math.sin(ang) * rad * 0.72,
+      r: 0.5 + rng() * 1.2, t: 5.2 + rng() * 2.6, ph: rng() * 6.283
+    });
+  }
+
+  for (var e = 0; e < 130; e++) {
+    dust.push({
+      x: rng() * W, y: rng() * H,
+      vx: (rng() - 0.5) * 5, vy: -5 - rng() * 14,
+      r: 0.4 + rng() * 1.1, ph: rng() * 6.283, sp: 0.35 + rng() * 1.0,
+      t: T_DUST + rng() * 3.0, a: 0.18 + rng() * 0.5
+    });
+  }
+
+  /* fireworks */
+  var sched = [
+    { t: T_FW + 0.95, x: 0.50, y: 0.165, n: 620, sp: 1.00, col: 0, type: "peony" },
+    { t: T_FW + 2.05, x: 0.25, y: 0.255, n: 540, sp: 0.84, col: 1, type: "peony" },
+    { t: T_FW + 2.75, x: 0.75, y: 0.230, n: 580, sp: 0.88, col: 2, type: "chrys" },
+    { t: T_FW + 3.75, x: 0.40, y: 0.120, n: 620, sp: 0.96, col: 3, type: "willow" },
+    { t: T_FW + 4.45, x: 0.66, y: 0.330, n: 500, sp: 0.76, col: 4, type: "peony" },
+    { t: T_FW + 4.95, x: 0.16, y: 0.380, n: 460, sp: 0.68, col: 5, type: "peony" },
+    { t: T_FW + 5.55, x: 0.82, y: 0.110, n: 560, sp: 0.90, col: 0, type: "chrys" }
+  ];
+  sched.forEach(function (b) {
+    var bx = W * b.x, by = H * b.y;
+    var col = FW_COLS[b.col % FW_COLS.length];
+    var parts = [];
+    for (var p = 0; p < b.n; p++) {
+      var a2 = (p / b.n) * Math.PI * 2 + rng() * 0.22;
+      var sp2 = b.sp * u * (0.20 + rng() * 0.86);
+      parts.push({
+        a: a2, sp: sp2,
+        life: (b.type === "willow" ? 3.2 : 2.2) * (0.72 + rng() * 0.5),
+        drag: b.type === "willow" ? 0.905 : 0.952,
+        r0: u * (0.035 + rng() * 0.075),
+        wob: rng() * 6.283,
+        c: mixc(col, [255, 255, 255], rng() * 0.16)
+      });
+    }
+    bursts.push({
+      t: b.t, x: bx, y: by, parts: parts, col: col, type: b.type,
+      rocket: { t0: b.t - 0.80, x: bx + (rng() - 0.5) * W * 0.05, y0: H * 1.02 }
+    });
+  });
+}
+
+/* ---------------------------------------------------------------- text */
+function buildText() {
+  var fam = '"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif';
+  var maxW = Math.min(W * 0.84, bs * 1.75);
+  var fs = 40;
+  ctx.font = "400 " + fs + "px " + fam;
+  var w0 = ctx.measureText(t1).width;
+  fs = fs * (maxW / w0);
+  fs = Math.min(fs, H * 0.080);
+  var line1 = { text: t1, size: fs, y: H * (W < H ? 0.268 : 0.215) };
+  var line2 = { text: t2, size: fs * 1.30, y: line1.y + fs * 1.32 };
+  textA = line1; textB = line2;
+
+  ctx.font = "400 " + fs + "px " + fam;
+  line1.w = ctx.measureText(t1).width;
+  ctx.font = "400 " + (fs * 1.30) + "px " + fam;
+  line2.w = ctx.measureText(t2).width;
+
+  var hs = fs * 1.05;
+  heart = { size: hs, x: 0, y: line2.y - fs * 0.31 };
+  var total = line2.w + hs * 1.55;
+  line2.x = W / 2 - total / 2;
+  heart.x = line2.x + line2.w + hs * 0.78;
+  line1.x = W / 2 - line1.w / 2;
+}
+
+/* ================================================================ drawing */
+var K = 1;
+var LW = 4;
+var smoke = [];
+
+function petalPath(c, len, wid, bend) {
+  c.beginPath();
+  c.moveTo(0, 0);
+  c.bezierCurveTo(wid * 1.05, -len * 0.14, wid * 0.80 + bend * len, -len * 0.82, bend * len * 1.25, -len);
+  c.bezierCurveTo(-wid * 0.70 + bend * len, -len * 0.82, -wid * 1.05, -len * 0.14, 0, 0);
+  c.closePath();
+}
+
+function petalState(pt, t) {
+  if (t < pt.t0) return null;
+  var p = clamp((t - pt.t0) / pt.dur, 0, 1);
+  var e = easeOut(p);
+  var pos = bez(pt.start, pt.ctrl, pt.ctrl, pt.home, e);
+  var rot = lerp(pt.srot, pt.rot, easeInOut(p));
+  var sc = lerp(pt.sscale, 1, easeOut(p));
+  var settle = 0;
+  if (p >= 1) {
+    var dt = t - pt.t0 - pt.dur;
+    settle = Math.sin(dt * 4.2 + pt.tw) * 0.014 * Math.exp(-dt * 2.2);
+  }
+  return {
+    x: pos[0], y: pos[1], rot: rot + settle, sc: sc,
+    a: smooth(0, 0.22, p) * (0.55 + 0.45 * p),
+    flash: p >= 1 ? Math.max(0, 1 - (t - pt.t0 - pt.dur) / 0.5) : 0
+  };
+}
+
+function drawRose(c, rose, t, glowAmt) {
+  var hue = rose.hue, spec = rose.spec;
+  var breath = 1 + 0.012 * Math.sin(t * 1.15 + rose.spin);
+  var swayA = Math.sin(t * 0.62 + rose.spin) * 0.020;
+  c.save();
+  c.translate(spec.x, spec.y);
+  c.rotate(swayA);
+  c.scale(breath, breath);
+  c.translate(-spec.x, -spec.y);
+
+  /* --- outer petals arriving ---------------------------------------- */
+  for (var i = 0; i < rose.petals.length; i++) {
+    var pt = rose.petals[i];
+    var st = petalState(pt, t);
+    if (!st) continue;
+    c.save();
+    c.translate(st.x, st.y);
+    c.rotate(st.rot);
+    c.scale(st.sc, st.sc);
+    c.globalCompositeOperation = "source-over";
+    c.globalAlpha = st.a;
+    c.fillStyle = rgba(mixc(hue.core, hue.deep, 0.75), 0.96);
+    petalPath(c, pt.len, pt.wid, pt.bend);
+    c.fill();
+    c.globalCompositeOperation = "lighter";
+    var g = c.createRadialGradient(-pt.wid * 0.22, -pt.len * 0.74, 0,
+                                   -pt.wid * 0.05, -pt.len * 0.60, pt.len * 0.90);
+    g.addColorStop(0, rgba(hue.light, 0.40 * pt.lit));
+    g.addColorStop(0.35, rgba(hue.mid, 0.26 * pt.lit));
+    g.addColorStop(1, rgba(hue.core, 0));
+    c.globalAlpha = st.a;
+    c.fillStyle = g;
+    petalPath(c, pt.len, pt.wid, pt.bend);
+    c.fill();
+    var lg = c.createLinearGradient(0, 0, 0, -pt.len);
+    lg.addColorStop(0, rgba([255, 190, 138], 1));
+    lg.addColorStop(0.45, rgba(hue.mid, 1));
+    lg.addColorStop(0.85, rgba(hue.light, 1));
+    lg.addColorStop(1, rgba(hue.rim, 1));
+    c.globalAlpha = st.a * (0.60 + 0.40 * glowAmt + st.flash * 0.9);
+    c.strokeStyle = lg;
+    c.lineWidth = LW * (1.05 + st.flash * 1.3);
+    petalPath(c, pt.len, pt.wid, pt.bend);
+    c.stroke();
+    c.globalAlpha = st.a * 0.16;
+    c.lineWidth = LW * 3.2;
+    petalPath(c, pt.len, pt.wid, pt.bend);
+    c.stroke();
+    if (st.flash > 0.01) {
+      c.globalAlpha = st.flash * 0.4;
+      c.fillStyle = "rgba(255,255,255,0.95)";
+      c.beginPath(); c.arc(0, -pt.len * 0.6, pt.wid * 0.7, 0, 6.283); c.fill();
+    }
+    c.restore();
+  }
+
+  /* --- the spiral that closes into the heart of the rose ------------- */
+  var dp = clamp((t - spec.td) / 2.0, 0, 1);
+  if (dp > 0) {
+    var S = rose.spiral, N = S.length - 1;
+    var k = Math.max(2, Math.round(easeInOut(dp) * N));
+    c.globalCompositeOperation = "source-over";
+    c.globalAlpha = 0.97;
+    c.fillStyle = rgba(mixc(hue.core, hue.deep, 0.72), 0.96);
+    c.beginPath();
+    for (var a = 0; a <= k; a++) {
+      var pa = S[a];
+      var xx = spec.x + pa.x + pa.nx * pa.w, yy = spec.y + pa.y + pa.ny * pa.w;
+      if (a === 0) c.moveTo(xx, yy); else c.lineTo(xx, yy);
+    }
+    for (var b = k; b >= 0; b--) {
+      var pb = S[b];
+      c.lineTo(spec.x + pb.x - pb.nx * pb.w, spec.y + pb.y - pb.ny * pb.w);
+    }
+    c.closePath();
+    c.fill();
+
+    c.globalCompositeOperation = "lighter";
+    // lit edge
+    c.globalAlpha = 1;
+    c.strokeStyle = rgba(hue.rim, 1);
+    c.lineWidth = LW * 0.95;
+    c.beginPath();
+    for (var d = 0; d <= k; d++) {
+      var pd = S[d];
+      var xd = spec.x + pd.x + pd.nx * pd.w, yd = spec.y + pd.y + pd.ny * pd.w;
+      if (d === 0) c.moveTo(xd, yd); else c.lineTo(xd, yd);
+    }
+    c.stroke();
+    // shadow edge
+    c.globalAlpha = 0.75;
+    c.strokeStyle = rgba(hue.light, 0.95);
+    c.lineWidth = LW * 0.8;
+    c.beginPath();
+    for (var e = 0; e <= k; e++) {
+      var pe = S[e];
+      var xe = spec.x + pe.x - pe.nx * pe.w, ye = spec.y + pe.y - pe.ny * pe.w;
+      if (e === 0) c.moveTo(xe, ye); else c.lineTo(xe, ye);
+    }
+    c.stroke();
+    // travelling tip
+    var tip = S[k];
+    var tx = spec.x + tip.x, ty = spec.y + tip.y;
+    c.globalAlpha = 0.9 * (dp < 0.999 ? 1 : 0.5);
+    c.fillStyle = "rgba(255,246,250,1)";
+    c.beginPath(); c.arc(tx, ty, LW * 1.7, 0, 6.283); c.fill();
+    c.globalAlpha = 0.35;
+    c.beginPath(); c.arc(tx, ty, LW * 4.6, 0, 6.283); c.fill();
+    // core bloom once drawn
+    var core = smooth(spec.td + 1.6, spec.td + 2.4, t);
+    if (core > 0) {
+      var gc = c.createRadialGradient(spec.x, spec.y, 0, spec.x, spec.y, spec.r * 0.55);
+      gc.addColorStop(0, rgba([255, 236, 244], 0.55 * core));
+      gc.addColorStop(0.4, rgba(hue.light, 0.28 * core * glowAmt));
+      gc.addColorStop(1, rgba(hue.glow, 0));
+      c.globalAlpha = 1;
+      c.fillStyle = gc;
+      c.beginPath(); c.arc(spec.x, spec.y, spec.r * 0.55, 0, 6.283); c.fill();
+    }
+  }
+  c.restore();
+}
+
+function drawStem(c, st, t) {
+  var p = smooth(st.t, st.t + 1.35, t);
+  if (p <= 0) return;
+  var pts = [], N = 18;
+  for (var i = 0; i <= N; i++) pts.push(bez(st.a, st.b, st.c, st.d, (i / N) * p));
+  c.globalCompositeOperation = "source-over";
+  c.globalAlpha = 0.95;
+  c.strokeStyle = rgba(LEAF.core, 0.95);
+  c.lineWidth = st.w * 2.4;
+  c.lineCap = "round";
+  c.beginPath(); c.moveTo(pts[0][0], pts[0][1]);
+  for (var j = 1; j < pts.length; j++) c.lineTo(pts[j][0], pts[j][1]);
+  c.stroke();
+
+  c.globalCompositeOperation = "lighter";
+  c.strokeStyle = rgba(LEAF.mid, 0.7);
+  c.lineWidth = st.w * 1.4;
+  c.beginPath(); c.moveTo(pts[0][0], pts[0][1]);
+  for (var k = 1; k < pts.length; k++) c.lineTo(pts[k][0], pts[k][1]);
+  c.stroke();
+
+  c.strokeStyle = rgba(LEAF.rim, 0.55);
+  c.lineWidth = st.w * 0.7;
+  c.beginPath(); c.moveTo(pts[0][0], pts[0][1]);
+  for (var k2 = 1; k2 < pts.length; k2++) c.lineTo(pts[k2][0], pts[k2][1]);
+  c.stroke();
+
+  if (p < 0.999) {
+    var tip = pts[pts.length - 1];
+    c.globalAlpha = 0.85;
+    c.fillStyle = rgba(LEAF.rim, 0.95);
+    c.beginPath(); c.arc(tip[0], tip[1], LW * 1.8, 0, 6.283); c.fill();
+  }
+}
+
+function drawLeaf(c, lf, t) {
+  var p = smooth(lf.t, lf.t + 0.6, t);
+  if (p <= 0) return;
+  var grow = easeOut(p);
+  c.save();
+  c.translate(lf.at[0], lf.at[1]);
+  c.rotate(lf.ang + Math.sin(t * 0.9 + lf.at[0] * 0.01) * 0.045);
+  c.globalAlpha = p;
+  c.globalCompositeOperation = "source-over";
+  c.fillStyle = rgba(LEAF.core, 0.95);
+  c.beginPath();
+  c.moveTo(0, 0);
+  c.bezierCurveTo(lf.wid, -lf.len * 0.32, lf.wid * 0.78, -lf.len * 0.86, 0, -lf.len * grow);
+  c.bezierCurveTo(-lf.wid * 0.78, -lf.len * 0.86, -lf.wid, -lf.len * 0.32, 0, 0);
+  c.fill();
+  c.globalCompositeOperation = "lighter";
+  c.strokeStyle = rgba(LEAF.rim, 0.6);
+  c.lineWidth = LW * 0.8;
+  c.stroke();
+  c.globalAlpha = p * 0.45;
+  c.strokeStyle = rgba(LEAF.light, 0.75);
+  c.lineWidth = LW * 0.6;
+  c.beginPath(); c.moveTo(0, 0); c.lineTo(0, -lf.len * grow * 0.92); c.stroke();
+  c.restore();
+}
+
+function drawFibers(c, t) {
+  c.globalCompositeOperation = "lighter";
+  for (var i = 0; i < fibers.length; i++) {
+    var f = fibers[i];
+    var p = smooth(f.t, f.t + 1.5, t);
+    if (p <= 0) continue;
+    var N = 12, pts = [];
+    for (var j = 0; j <= N; j++) pts.push(bez(f.a, f.c1, f.c2, f.d, (j / N) * p));
+    for (var s = 0; s < N; s++) {
+      var u0 = s / N;
+      var pulse = 0.30 + 0.70 * Math.max(0, Math.sin(u0 * 8.0 - t * f.sp * 2.4 + f.ph));
+      c.globalAlpha = p * (0.06 + 0.26 * pulse) * (1 - u0 * 0.30);
+      c.strokeStyle = rgba(f.col, 1);
+      c.lineWidth = LW * f.w * (0.55 + 0.55 * pulse);
+      c.beginPath();
+      c.moveTo(pts[s][0], pts[s][1]);
+      c.lineTo(pts[s + 1][0], pts[s + 1][1]);
+      c.stroke();
+    }
+  }
+}
+
+function drawBaby(c, t) {
+  c.globalCompositeOperation = "lighter";
+  for (var i = 0; i < baby.length; i++) {
+    var b = baby[i];
+    var p = smooth(b.t, b.t + 0.9, t);
+    if (p <= 0) continue;
+    var tw = 0.4 + 0.6 * Math.abs(Math.sin(t * 1.6 + b.ph));
+    c.globalAlpha = p * tw * 0.9;
+    c.fillStyle = "rgba(255,248,236,1)";
+    c.beginPath(); c.arc(b.x, b.y, b.r * LW * 0.55, 0, 6.283); c.fill();
+    c.globalAlpha = p * tw * 0.16;
+    c.beginPath(); c.arc(b.x, b.y, b.r * LW * 2.4, 0, 6.283); c.fill();
+  }
+}
+
+function drawDust(c, t) {
+  c.globalCompositeOperation = "lighter";
+  for (var i = 0; i < dust.length; i++) {
+    var d = dust[i];
+    var p = smooth(d.t, d.t + 2.0, t);
+    if (p <= 0) continue;
+    var y = d.y + d.vy * t, x = d.x + d.vx * t + Math.sin(t * d.sp + d.ph) * 10;
+    y = ((y % (H + 60)) + H + 60) % (H + 60);
+    var tw = 0.3 + 0.7 * Math.abs(Math.sin(t * 1.1 + d.ph));
+    c.globalAlpha = p * d.a * tw * 0.5;
+    c.fillStyle = "rgba(255,226,236,1)";
+    c.beginPath(); c.arc(x, y, d.r * LW * 0.5, 0, 6.283); c.fill();
+  }
+}
+
+function buildSmoke() {
+  var rng = mulberry32(99117);
+  smoke = [];
+  for (var i = 0; i < 7; i++) {
+    smoke.push({
+      x: rng() * W, y: H * (0.55 + rng() * 0.5),
+      r: u * (0.35 + rng() * 0.45),
+      c: i % 3 === 0 ? [255, 120, 170] : (i % 3 === 1 ? [200, 90, 160] : [120, 90, 200]),
+      ph: rng() * 6.283, sp: 0.05 + rng() * 0.08, a: 0.030 + rng() * 0.028
+    });
+  }
+}
+
+function drawSmoke(c, t) {
+  c.globalCompositeOperation = "lighter";
+  for (var i = 0; i < smoke.length; i++) {
+    var s = smoke[i];
+    var x = s.x + Math.sin(t * s.sp + s.ph) * u * 0.10;
+    var y = s.y - t * u * 0.006;
+    var g = c.createRadialGradient(x, y, 0, x, y, s.r);
+    g.addColorStop(0, rgba(s.c, s.a));
+    g.addColorStop(0.6, rgba(s.c, s.a * 0.35));
+    g.addColorStop(1, rgba(s.c, 0));
+    c.globalAlpha = 1;
+    c.fillStyle = g;
+    c.fillRect(x - s.r, y - s.r, s.r * 2, s.r * 2);
+  }
+}
+
+function fwOffset(part, dt) {
+  var kk = 1.55;
+  var dist = part.sp * (1 - Math.exp(-kk * dt)) / kk;
+  var g = u * (part.drag < 0.93 ? 0.30 : 0.13);
+  var rr = dist + part.r0;
+  return [Math.cos(part.a) * rr, Math.sin(part.a) * rr + 0.5 * g * dt * dt];
+}
+
+function drawFireworks(c, t) {
+  c.globalCompositeOperation = "lighter";
+  for (var i = 0; i < bursts.length; i++) {
+    var b = bursts[i];
+    var rk = b.rocket;
+    if (t > rk.t0 && t < b.t) {
+      var rp = clamp((t - rk.t0) / (b.t - rk.t0), 0, 1);
+      for (var s = 0; s < 10; s++) {
+        var q = Math.max(0, rp - s * 0.022);
+        var yy = lerp(rk.y0, b.y, easeOut(q));
+        var xx = lerp(rk.x, b.x, q * q);
+        c.globalAlpha = (1 - s / 10) * 0.55;
+        c.fillStyle = "rgba(255,232,196,1)";
+        c.beginPath(); c.arc(xx, yy, LW * (1.5 - s * 0.10), 0, 6.283); c.fill();
+      }
+      var rx = lerp(rk.x, b.x, rp * rp), ry = lerp(rk.y0, b.y, easeOut(rp));
+      c.globalAlpha = 1;
+      c.fillStyle = "rgba(255,252,240,1)";
+      c.beginPath(); c.arc(rx, ry, LW * 1.2, 0, 6.283); c.fill();
+      c.globalAlpha = 0.22;
+      c.beginPath(); c.arc(rx, ry, LW * 3.0, 0, 6.283); c.fill();
+    }
+    var dt = t - b.t;
+    if (dt < 0 || dt > 3.4) continue;
+    if (dt < 0.55) {
+      var f = Math.pow(1 - dt / 0.55, 2.0);
+      var R = u * 0.10 * (0.7 + dt * 1.4);
+      var g2 = c.createRadialGradient(b.x, b.y, 0, b.x, b.y, R);
+      g2.addColorStop(0, rgba(mixc(b.col, [255, 255, 255], 0.85), 0.42 * f));
+      g2.addColorStop(0.12, rgba(mixc(b.col, [255, 255, 255], 0.5), 0.30 * f));
+      g2.addColorStop(0.30, rgba(b.col, 0.16 * f));
+      g2.addColorStop(1, rgba(b.col, 0));
+      c.globalAlpha = 1;
+      c.fillStyle = g2;
+      c.beginPath(); c.arc(b.x, b.y, R, 0, 6.283); c.fill();
+    }
+    if (dt < 1.6) {
+      var lg2 = Math.pow(1 - dt / 1.6, 2.2);
+      var RR = u * 0.10;
+      var gg = c.createRadialGradient(b.x, b.y, 0, b.x, b.y, RR);
+      gg.addColorStop(0, rgba(b.col, 0.30 * lg2));
+      gg.addColorStop(1, rgba(b.col, 0));
+      c.globalAlpha = 1;
+      c.fillStyle = gg;
+      c.beginPath(); c.arc(b.x, b.y, RR, 0, 6.283); c.fill();
+    }
+    for (var p = 0; p < b.parts.length; p++) {
+      var part = b.parts[p];
+      if (dt > part.life) continue;
+      var o = fwOffset(part, dt);
+      var wob = Math.sin(dt * 9 + part.wob) * u * 0.0035 * (b.type === "willow" ? 2.4 : 0.9);
+      var px = b.x + o[0] + wob, py = b.y + o[1];
+      var fade = Math.pow(1 - dt / part.life, 1.35);
+      var flick = 0.70 + 0.30 * Math.sin(dt * 24 + part.wob);
+      var br = clamp(fade * flick, 0, 1) * smooth(0.03, 0.45, dt);
+      // head
+      c.globalAlpha = br * 0.95;
+      c.fillStyle = rgba(part.c, 1);
+      c.beginPath(); c.arc(px, py, LW * (0.85 + 0.55 * fade), 0, 6.283); c.fill();
+      // streaks behind the head
+      c.strokeStyle = rgba(part.c, 0.9);
+      for (var sg = 0; sg < 4; sg++) {
+        var d1 = Math.max(0, dt - sg * 0.045), d2 = Math.max(0, dt - (sg + 1) * 0.045);
+        var oa = fwOffset(part, d1), ob = fwOffset(part, d2);
+        c.globalAlpha = br * (0.62 - sg * 0.13);
+        c.lineWidth = LW * (0.5 - sg * 0.12);
+        c.beginPath();
+        c.moveTo(b.x + oa[0] + wob, b.y + oa[1]);
+        c.lineTo(b.x + ob[0] + wob, b.y + ob[1]);
+        c.stroke();
+      }
+    }
+  }
+}
+
+/* ================================================================ ascii */
+var fA, faCtx, fB, fbCtx, fC, fcCtx, bloomCv, bloomCtx;
+var buckets = new Map();
+var PAL = null;
+
+function makeFields() {
+  fA = document.createElement("canvas"); fA.width = cols; fA.height = rows;
+  faCtx = fA.getContext("2d", { alpha: false });
+  fB = document.createElement("canvas"); fB.width = cols; fB.height = rows;
+  fbCtx = fB.getContext("2d", { alpha: false });
+  fC = document.createElement("canvas"); fC.width = cols; fC.height = rows;
+  fcCtx = fC.getContext("2d", { alpha: false });
+  bloomCv = document.createElement("canvas");
+  bloomCv.width = Math.max(8, cols >> 1); bloomCv.height = Math.max(8, rows >> 1);
+  bloomCtx = bloomCv.getContext("2d", { alpha: false });
+}
+
+function prep(c) {
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.globalAlpha = 1;
+  c.globalCompositeOperation = "source-over";
+  c.fillStyle = "#000";
+  c.fillRect(0, 0, cols, rows);
+  c.setTransform(cols / W, 0, 0, cols / W, 0, 0);
+  c.lineCap = "round";
+  c.lineJoin = "round";
+}
+
+/* ================================================================ frame */
+function renderAt(t) {
+  t = ((t % LOOP) + LOOP) % LOOP;
+  K = cols / W;
+  LW = cell;
+
+  var flowerDim = 1 - 0.15 * smooth(T_TEXT - 0.9, T_TEXT + 1.6, t);
+  var glowAmt = 0.75 + 0.25 * Math.sin(t * 1.1);
+  var bloomP = smooth(T_STEM, T_BLOOM, t);
+  var fwDim = 1 - 0.35 * smooth(T_TEXT, T_TEXT + 2.5, t);
+
+  /* ---- bouquet layer ------------------------------------------------ */
+  prep(faCtx);
+  faCtx.globalCompositeOperation = "lighter";
+  drawSmoke(faCtx, t);
+  drawFibers(faCtx, t);
+  drawDust(faCtx, t);
+  faCtx.globalCompositeOperation = "source-over";
+  for (var i = 0; i < stems.length; i++) drawStem(faCtx, stems[i], t);
+  for (var l = 0; l < leaves.length; l++) drawLeaf(faCtx, leaves[l], t);
+  for (var r = 0; r < roses.length; r++) drawRose(faCtx, roses[r], t, glowAmt);
+  faCtx.globalCompositeOperation = "lighter";
+  drawBaby(faCtx, t);
+  // a warm pool of light under the bouquet
+  var pool = faCtx.createRadialGradient(bcx, bcy + bs * 0.42, 0, bcx, bcy + bs * 0.42, bs * 0.75);
+  pool.addColorStop(0, "rgba(255,120,170," + (0.10 * bloomP) + ")");
+  pool.addColorStop(1, "rgba(255,120,170,0)");
+  faCtx.fillStyle = pool;
+  faCtx.fillRect(0, 0, W, H);
+
+  /* ---- sky layer ---------------------------------------------------- */
+  prep(fbCtx);
+  fbCtx.globalCompositeOperation = "lighter";
+  drawFireworks(fbCtx, t);
+
+  /* ---- composite ---------------------------------------------------- */
+  prep(fcCtx);
+  fcCtx.globalCompositeOperation = "lighter";
+  fcCtx.globalAlpha = flowerDim;
+  fcCtx.drawImage(fA, 0, 0, W, H);
+  fcCtx.globalAlpha = fwDim;
+  fcCtx.drawImage(fB, 0, 0, W, H);
+  fcCtx.globalAlpha = 1;
+
+  /* ---- pixels -> glyphs --------------------------------------------- */
+  var data = fcCtx.getImageData(0, 0, cols, rows).data;
+  buckets.clear();
+  var rampMax = RAMP.length - 1;
+  for (var y = 0; y < rows; y++) {
+    for (var x = 0; x < cols; x++) {
+      var o = (y * cols + x) * 4;
+      var rr = data[o], gg = data[o + 1], bb = data[o + 2];
+      if (rr + gg + bb < 26) continue;
+      var lum = (rr * 0.30 + gg * 0.59 + bb * 0.11) / 255;
+      var v = Math.pow(clamp(lum * 1.25, 0, 1), 0.72);
+      var idx = Math.round(v * rampMax);
+      if (idx <= 0) continue;
+      var lm = (rr * 0.30 + gg * 0.59 + bb * 0.11);
+      var sat = 1.32;
+      var cr = clamp(lm + (rr - lm) * sat + 4, 0, 255) | 0;
+      var cg = clamp(lm + (gg - lm) * sat + 3, 0, 255) | 0;
+      var cb = clamp(lm + (bb - lm) * sat + 5, 0, 255) | 0;
+      var key = ((cr >> 3) << 10) | ((cg >> 3) << 5) | (cb >> 3);
+      var arr = buckets.get(key);
+      if (!arr) { arr = []; buckets.set(key, arr); }
+      arr.push(x, y, idx, cr, cg, cb);
+    }
+  }
+
+  /* ---- paint -------------------------------------------------------- */
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#05020a";
+  ctx.fillRect(0, 0, W, H);
+
+  // soft bloom under the glyphs
+  ctx.globalCompositeOperation = "lighter";
+  ctx.imageSmoothingEnabled = true;
+  ctx.globalAlpha = 0.10;
+  ctx.drawImage(fC, 0, 0, W, H);
+  bloomCtx.setTransform(1, 0, 0, 1, 0, 0);
+  bloomCtx.globalAlpha = 1;
+  bloomCtx.drawImage(fC, 0, 0, bloomCv.width, bloomCv.height);
+  ctx.globalAlpha = 0.16;
+  ctx.drawImage(bloomCv, 0, 0, W, H);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+
+  // glyphs
+  ctx.font = "700 " + fontPx.toFixed(2) + "px " + FONT_GLYPH;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  var half = cell * 0.5;
+  buckets.forEach(function (arr, key) {
+    var cr = ((key >> 10) & 31) << 3, cg = ((key >> 5) & 31) << 3, cb = (key & 31) << 3;
+    ctx.fillStyle = "rgb(" + (cr | 0) + "," + (cg | 0) + "," + (cb | 0) + ")";
+    for (var k = 0; k < arr.length; k += 6) {
+      ctx.fillText(RAMP[arr[k + 2]], arr[k] * cell + half, arr[k + 1] * cell + half);
+    }
+  });
+
+  /* ---- vignette + text ---------------------------------------------- */
+  drawVignette();
+  drawWords(t);
+  drawFade(t);
+}
+
+function drawVignette() {
+  var g = ctx.createRadialGradient(W / 2, H * 0.46, Math.min(W, H) * 0.20,
+                                   W / 2, H * 0.46, Math.max(W, H) * 0.80);
+  g.addColorStop(0, "rgba(0,0,0,0)");
+  g.addColorStop(1, "rgba(0,0,0,0.72)");
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawFade(t) {
+  var a = 0;
+  if (t < 0.55) a = 1 - smooth(0, 0.55, t);
+  if (t > T_FADE) a = Math.max(a, smooth(T_FADE, T_END, t));
+  if (a <= 0) return;
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = a;
+  ctx.fillStyle = "#05020a";
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalAlpha = 1;
+}
+
+/* ================================================================ words */
+var TEXT_FAM = '"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif';
+
+function drawWords(t) {
+  if (t < T_TEXT - 0.2) return;
+  // soft darkening behind the words so they read over the sky
+  var back = ctx.createRadialGradient(W / 2, textA.y + (textB.y - textA.y) * 0.4, 0,
+                                      W / 2, textA.y + (textB.y - textA.y) * 0.4, Math.max(W, H) * 0.55);
+  var ba = 0.55 * smooth(T_TEXT - 0.2, T_TEXT + 1.6, t);
+  back.addColorStop(0, "rgba(5,2,10," + ba + ")");
+  back.addColorStop(1, "rgba(5,2,10,0)");
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = back;
+  ctx.fillRect(0, 0, W, H);
+
+  drawLine(t, textA, T_TEXT, 0.085, 0);
+  drawLine(t, textB, T_TEXT + 1.15, 0.10, 0);
+  drawHeartShape(t, T_TEXT + 1.95);
+}
+
+function drawLine(t, line, t0, stagger, extra) {
+  ctx.font = "400 " + line.size + "px " + TEXT_FAM;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  var chars = line.text.split("");
+  var x = line.x;
+  ctx.globalCompositeOperation = "source-over";
+  for (var i = 0; i < chars.length; i++) {
+    var wch = ctx.measureText(chars[i]).width;
+    var p = clamp((t - (t0 + i * stagger)) / 0.62, 0, 1);
+    if (p <= 0) { x += wch; continue; }
+    var e = easeOut(p);
+    var a = smooth(0, 0.55, p);
+    var rise = (1 - e) * line.size * 0.26;
+    var glow = 0.55 + 0.45 * Math.sin(clamp((t - t0) * 1.4, 0, 3));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = "rgba(255,246,248,1)";
+    ctx.shadowColor = "rgba(255,110,170,0.95)";
+    ctx.shadowBlur = line.size * (0.30 + 0.55 * (1 - e) + 0.10 * glow);
+    ctx.fillText(chars[i], x, line.y + rise);
+    ctx.shadowBlur = 0;
+    // landing spark
+    if (p > 0.55 && p < 1) {
+      var sp = (p - 0.55) / 0.45;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = (1 - sp) * 0.55;
+      ctx.fillStyle = "rgba(255,214,236,1)";
+      ctx.beginPath();
+      ctx.arc(x + wch * 0.5, line.y - line.size * 0.30, line.size * 0.06 * (1 + sp * 2), 0, 6.283);
+      ctx.fill();
+      ctx.globalCompositeOperation = "source-over";
+    }
+    x += wch;
+  }
+  ctx.globalAlpha = 1;
+}
+
+function heartPath(c, x, y, s) {
+  c.beginPath();
+  c.moveTo(x, y + s * 0.78);
+  c.bezierCurveTo(x, y + s * 0.55, x - s, y + s * 0.08, x - s, y - s * 0.36);
+  c.bezierCurveTo(x - s, y - s * 0.82, x - s * 0.34, y - s * 0.96, x, y - s * 0.50);
+  c.bezierCurveTo(x + s * 0.34, y - s * 0.96, x + s, y - s * 0.82, x + s, y - s * 0.36);
+  c.bezierCurveTo(x + s, y + s * 0.08, x, y + s * 0.55, x, y + s * 0.78);
+  c.closePath();
+}
+
+function drawHeartShape(t, t0) {
+  var p = clamp((t - t0) / 0.75, 0, 1);
+  if (p <= 0) return;
+  var e = easeOut(p);
+  var pulse = 1 + 0.055 * Math.sin((t - t0) * 2.4) * smooth(t0 + 0.8, t0 + 1.6, t);
+  var s = heart.size * (0.45 + 0.55 * e) * pulse;
+  var y = heart.y;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  ctx.globalAlpha = 0.55 * e;
+  var g0 = ctx.createRadialGradient(heart.x, y - s * 0.1, 0, heart.x, y - s * 0.1, s * 2.1);
+  g0.addColorStop(0, "rgba(255,80,130,0.55)");
+  g0.addColorStop(1, "rgba(255,60,110,0)");
+  ctx.fillStyle = g0;
+  ctx.beginPath(); ctx.arc(heart.x, y - s * 0.1, s * 2.1, 0, 6.283); ctx.fill();
+
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = e;
+  var g1 = ctx.createRadialGradient(heart.x - s * 0.25, y - s * 0.45, s * 0.05,
+                                    heart.x, y, s * 1.15);
+  g1.addColorStop(0, "#ffd9e6");
+  g1.addColorStop(0.45, "#ff6f9f");
+  g1.addColorStop(1, "#c9144b");
+  ctx.fillStyle = g1;
+  ctx.shadowColor = "rgba(255,70,130,0.9)";
+  ctx.shadowBlur = s * 0.55;
+  heartPath(ctx, heart.x, y, s);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.restore();
+}
+
+/* ================================================================ loop */
+var start = performance.now();
+var manual = false;
+var frames = 0, acc = 0, lastT = 0, qstep = 0;
+
+function tick(now) {
+  if (!manual) {
+    var t = ((now - start) / 1000) % LOOP;
+    renderAt(t);
+    frames++; acc += now - lastT; lastT = now;
+    if (frames === 120) {
+      var avg = acc / 120;
+      if (avg > 30 && qstep < 2) { qstep++; quality(); }
+      frames = 0; acc = 0;
+    }
+  }
+  requestAnimationFrame(tick);
+}
+
+function quality() {
+  var base = clamp(u / (4.0 + qstep * 1.5), 56, 200);
+  cols = Math.round(base);
+  cell = W / cols;
+  rows = Math.ceil(H / cell);
+  fontPx = cell * 1.55;
+  makeFields();
+  buildText();
+  buildSmoke();
+}
+
+function boot() {
+  layout();
+  makeFields();
+  requestAnimationFrame(function (n) { lastT = n; requestAnimationFrame(tick); });
+}
+
+window.addEventListener("resize", function () {
+  clearTimeout(window.__rz);
+  window.__rz = setTimeout(function () { layout(); makeFields(); start = performance.now(); }, 180);
+});
+window.addEventListener("pointerdown", function () {
+  start = performance.now();
+});
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) { start = performance.now(); lastT = performance.now(); }
+});
+
+/* capture hooks (used to render the video) */
+window.__seek = function (t) { manual = true; renderAt(t); };
+window.__shot = function (t) { manual = true; renderAt(t); return cv.toDataURL("image/png"); };
+window.__meta = function () { return { loop: LOOP, cols: cols, rows: rows, w: W, h: H }; };
+
+boot();
+})();
+</script>
+</body>
+</html>
